@@ -1,0 +1,332 @@
+<!--
+Dashboard para ESP32 (arquivo único HTML)
+Como usar:
+1. Edite a constante `ESP32_IP` abaixo para o IP do seu ESP32 (ex: http://192.168.0.123)
+2. Salve este arquivo como `dashboard.html` e abra no navegador (ou sirva por um webserver estático).
+3. O endpoint esperado é: `${ESP32_IP}/data` retornando JSON com chaves: temperature, humidity, luminosity
+   Exemplo: { "temperature": 25.3, "humidity": 60.1, "luminosity": 2300 }
+
+Funcionalidades:
+- Cards de temperatura, umidade e luminosidade
+- Gráficos de linha com últimas 60 leituras (Chart.js)
+- Atualização automática (intervalo configurável)
+- Indicação de status de conexão e última atualização
+- Botão para definir IP do ESP32 dinamicamente
+-->
+
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Dashboard - ESP32 IoT</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <style>
+    :root{--bg:#0f172a;--card:#0b1220;--accent:#10b981;--muted:#94a3b8;--glass:rgba(255,255,255,0.03)}
+    *{box-sizing:border-box;font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial}
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#071033 0%, #07111f 100%);color:#e6eef8}
+    .container{max-width:1100px;margin:28px auto;padding:20px}
+    header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+    .brand{display:flex;align-items:center;gap:12px}
+    .logo{width:56px;height:56px;border-radius:10px;background:linear-gradient(135deg,var(--accent),#3b82f6);display:flex;align-items:center;justify-content:center;font-weight:700;color:#021029}
+    h1{font-size:20px;margin:0}
+    p.lead{margin:0;color:var(--muted)}
+    .controls{display:flex;gap:8px;align-items:center}
+    .input{background:var(--card);border:1px solid rgba(255,255,255,0.04);padding:8px 10px;border-radius:8px;color:inherit}
+    button.btn{background:var(--accent);border:none;padding:8px 12px;border-radius:8px;color:#021029;font-weight:600;cursor:pointer}
+    .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:20px}
+    .card{background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));padding:16px;border-radius:12px;box-shadow:0 6px 18px rgba(2,6,23,0.6);border:1px solid rgba(255,255,255,0.03)}
+    .card h3{margin:0;font-size:14px;color:var(--muted)}
+    .value{font-size:28px;font-weight:700;margin-top:6px}
+    .small{font-size:12px;color:var(--muted)}
+    .status{display:flex;align-items:center;gap:8px}
+    .dot{width:10px;height:10px;border-radius:50%}
+    .dot.ok{background:#34d399}
+    .dot.err{background:#ef4444}
+    main{margin-top:20px}
+    .charts{display:grid;grid-template-columns:2fr 1fr;gap:14px}
+    canvas{background:var(--glass);border-radius:10px;padding:12px}
+    .log{padding:12px;max-height:260px;overflow:auto;background:linear-gradient(180deg,rgba(255,255,255,0.01),transparent);border-radius:10px}
+    footer{margin-top:18px;color:var(--muted);font-size:13px}
+    @media(max-width:900px){.grid{grid-template-columns:1fr}.charts{grid-template-columns:1fr}header{flex-direction:column;align-items:flex-start}}
+  </style>
+  <!-- Chart.js CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo">ESP</div>
+        <div>
+          <h1>Painel - Parada de Ônibus Inteligente</h1>
+          <p class="lead">Indicadores: Temperatura • Umidade • Luminosidade</p>
+        </div>
+      </div>
+
+      <div class="controls">
+        <input id="ipInput" class="input" placeholder="http://192.168.0.123" />
+        <button id="setIpBtn" class="btn">Definir IP</button>
+        <select id="intervalSelect" class="input" title="Intervalo de atualização">
+          <option value="1000">1s</option>
+          <option value="2000" selected>2s</option>
+          <option value="5000">5s</option>
+          <option value="10000">10s</option>
+        </select>
+      </div>
+    </header>
+
+    <section class="grid" style="margin-top:18px">
+      <div class="card">
+        <h3>Temperatura</h3>
+        <div class="value" id="tempValue">-- °C</div>
+        <div class="small">Última leitura: <span id="tempTime">—</span></div>
+      </div>
+
+      <div class="card">
+        <h3>Umidade</h3>
+        <div class="value" id="humValue">-- %</div>
+        <div class="small">Última leitura: <span id="humTime">—</span></div>
+      </div>
+
+      <div class="card">
+        <h3>Luminosidade</h3>
+        <div class="value" id="luxValue">-- (ADC)</div>
+        <div class="small">Última leitura: <span id="luxTime">—</span></div>
+      </div>
+    </section>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-top:14px;gap:14px">
+      <div class="card status" style="display:flex;align-items:center;gap:12px;flex:1">
+        <div class="dot err" id="connDot"></div>
+        <div>
+          <div style="font-weight:700" id="connStatus">Desconectado</div>
+          <div class="small">Última tentativa: <span id="lastAttempt">—</span></div>
+        </div>
+      </div>
+
+      <div style="width:320px">
+        <div class="card" style="display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div class="small">Atualizações salvas</div>
+            <div class="small"><span id="readingCount">0</span> registros</div>
+          </div>
+          <div class="small">IP atual: <strong id="currentIp">—</strong></div>
+        </div>
+      </div>
+    </div>
+
+    <main>
+      <div class="charts">
+        <div class="card" style="padding:14px">
+          <canvas id="lineChart" height="200"></canvas>
+        </div>
+        <div class="card" style="padding:12px">
+          <h3 style="margin-top:0">Logs</h3>
+          <div class="log" id="log"></div>
+        </div>
+      </div>
+
+      <footer>
+        <div>Arquivo gerado automaticamente — configure o IP do ESP32 e salve o arquivo localmente.</div>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    // CONFIGURÁVEL
+    let ESP32_IP = '' // exemplo: 'http://192.168.0.123' — deixar em branco e usar o campo
+    // -----------------
+
+    let pollInterval = 2000
+    const maxPoints = 60
+
+    const ipInput = document.getElementById('ipInput')
+    const setIpBtn = document.getElementById('setIpBtn')
+    const intervalSelect = document.getElementById('intervalSelect')
+    const currentIpEl = document.getElementById('currentIp')
+    const connDot = document.getElementById('connDot')
+    const connStatus = document.getElementById('connStatus')
+    const lastAttempt = document.getElementById('lastAttempt')
+    const readingCountEl = document.getElementById('readingCount')
+
+    const tempValue = document.getElementById('tempValue')
+    const humValue = document.getElementById('humValue')
+    const luxValue = document.getElementById('luxValue')
+    const tempTime = document.getElementById('tempTime')
+    const humTime = document.getElementById('humTime')
+    const luxTime = document.getElementById('luxTime')
+
+    const logEl = document.getElementById('log')
+
+    let readings = []
+
+    // inicializa com ESP32_IP se definido no topo do arquivo
+    if(ESP32_IP) {
+      ipInput.value = ESP32_IP
+      applyIp(ESP32_IP)
+    }
+
+    setIpBtn.addEventListener('click', () => {
+      const v = ipInput.value.trim()
+      if(!v) return alert('Informe o IP do ESP32 (ex: http://192.168.0.123)')
+      applyIp(v)
+    })
+
+    intervalSelect.addEventListener('change', ()=>{
+      pollInterval = parseInt(intervalSelect.value,10)
+      restartPolling()
+    })
+
+    function applyIp(ip){
+      // remove trailing slash
+      ESP32_IP = ip.replace(/\/+$/,'')
+      currentIpEl.textContent = ESP32_IP || '—'
+      appendLog('IP definido: ' + ESP32_IP)
+      restartPolling()
+    }
+
+    function appendLog(msg){
+      const t = new Date().toLocaleString()
+      logEl.innerHTML = `<div>[${t}] ${escapeHtml(msg)}</div>` + logEl.innerHTML
+    }
+
+    function escapeHtml(s){ return (s+'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }
+
+    // Chart.js setup
+    const ctx = document.getElementById('lineChart').getContext('2d')
+    const chartData = {
+      labels: [],
+      datasets: [
+        {label:'Temperatura (°C)', data:[], tension:0.3, fill:false, borderWidth:2},
+        {label:'Umidade (%)', data:[], tension:0.3, fill:false, borderWidth:2},
+        {label:'Luminosidade (ADC)', data:[], tension:0.3, fill:false, borderWidth:2}
+      ]
+    }
+
+    const chart = new Chart(ctx, {
+      type: 'line',
+      data: chartData,
+      options: {
+        responsive:true,
+        maintainAspectRatio:false,
+        interaction:{mode:'index',intersect:false},
+        plugins:{legend:{labels:{boxWidth:12}}},
+        scales:{x:{display:true}, y:{display:true}}
+      }
+    })
+
+    let pollTimer = null
+
+    async function fetchData(){
+      if(!ESP32_IP){
+        connDot.className = 'dot err'
+        connStatus.textContent = 'IP não configurado'
+        return
+      }
+      const endpoint = ESP32_IP + '/data'
+      lastAttempt.textContent = new Date().toLocaleString()
+      try{
+        const res = await fetch(endpoint, {cache:'no-store'})
+        if(!res.ok) throw new Error('HTTP ' + res.status)
+        const d = await res.json()
+
+        // suportar nomes possíveis (temperature/temp, humidity/hum, luminosity/lux/ldr)
+        const temp = numberOrNull(d.temperature ?? d.temp)
+        const hum = numberOrNull(d.humidity ?? d.hum)
+        const lux = numberOrNull(d.luminosity ?? d.lux ?? d.ldr)
+
+        if(temp===null || hum===null || lux===null) {
+          appendLog('Resposta inválida — verifique as chaves JSON. Recebido: ' + JSON.stringify(d))
+          connDot.className = 'dot err'
+          connStatus.textContent = 'Formato JSON inválido'
+          return
+        }
+
+        // sucesso
+        connDot.className = 'dot ok'
+        connStatus.textContent = 'Conectado'
+
+        const now = new Date()
+        const tStr = now.toLocaleTimeString()
+
+        tempValue.textContent = temp.toFixed(1) + ' °C'
+        humValue.textContent = hum.toFixed(1) + ' %'
+        luxValue.textContent = Math.round(lux) + ' (ADC)'
+
+        tempTime.textContent = tStr
+        humTime.textContent = tStr
+        luxTime.textContent = tStr
+
+        // armazenar leitura
+        const entry = {t: now.toISOString(), temperature: temp, humidity: hum, luminosity: lux}
+        readings.push(entry)
+        if(readings.length>600) readings.shift()
+        readingCountEl.textContent = readings.length
+        appendLog('Leitura recebida — T: ' + temp.toFixed(1) + ' °C, U: ' + hum.toFixed(1) + ' %, L: ' + Math.round(lux))
+
+        // atualizar gráfico
+        pushToChart(now, temp, hum, lux)
+
+      }catch(err){
+        connDot.className = 'dot err'
+        connStatus.textContent = 'Erro ao conectar'
+        appendLog('Erro ao buscar dados: ' + (err.message || err))
+      }
+    }
+
+    function numberOrNull(v){
+      if(v===undefined || v===null) return null
+      const n = Number(v)
+      return Number.isFinite(n) ? n : null
+    }
+
+    function pushToChart(date, temp, hum, lux){
+      const label = new Date(date).toLocaleTimeString()
+      chart.data.labels.push(label)
+      chart.data.datasets[0].data.push(temp)
+      chart.data.datasets[1].data.push(hum)
+      chart.data.datasets[2].data.push(lux)
+
+      // limitar pontos
+      while(chart.data.labels.length>maxPoints){
+        chart.data.labels.shift()
+        chart.data.datasets.forEach(ds=>ds.data.shift())
+      }
+      chart.update('none')
+    }
+
+    function startPolling(){
+      stopPolling()
+      pollTimer = setInterval(fetchData, pollInterval)
+      // disparar imediatamente
+      fetchData()
+    }
+    function stopPolling(){ if(pollTimer) clearInterval(pollTimer); pollTimer=null }
+    function restartPolling(){ stopPolling(); startPolling() }
+
+    // start
+    intervalSelect.value = pollInterval
+    startPolling()
+
+    // helper: salvar/baixar leituras como CSV
+    function exportCSV(){
+      if(!readings.length) return alert('Sem leituras para exportar')
+      const hdr = ['timestamp,temperature,humidity,luminosity']
+      const rows = readings.map(r=>`${r.t},${r.temperature},${r.humidity},${r.luminosity}`)
+      const csv = hdr.concat(rows).join('\n')
+      const blob = new Blob([csv], {type:'text/csv'})
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url; a.download='readings.csv'
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url)
+    }
+
+    // tecla E para exportar
+    window.addEventListener('keydown', (e)=>{ if(e.key.toLowerCase()==='e') exportCSV() })
+
+    // expose for debugging
+    window._dashboard = {readings, exportCSV, applyIp}
+  </script>
+</body>
+</html>
